@@ -371,9 +371,11 @@ share one Wellness Reminders volume setting.
 The advance break popup stays at the top center during the warning and wait.
 Reminder symbols and instructions use the system foreground color for contrast
 over the desktop. The three snooze choices share a native control group beside
-Start Now, which uses the prominent `BreakButtonStyle`. Reminder panels use system glass on macOS 26+, regular material on
-older versions, and a solid background with a hairline border under Reduce Transparency. They never
-take keyboard focus. A borderless panel derives its corners from the padded
+Start Now. That button uses a blue `.borderedProminent` style and ignores the
+panel's background material so it stays blue with Reduce Transparency on or off.
+Reminder panels use system glass on macOS 26+, regular material on older
+versions, and a solid background with a hairline border under Reduce Transparency.
+They never take keyboard focus. A borderless panel derives its corners from the padded
 symbol or action row. On macOS 26+ the glass follows this container with
 SwiftUI concentric corners. Full-screen break actions share a glass container and
 use larger buttons when space permits. Break actions use bordered buttons on
@@ -604,7 +606,10 @@ reset checks alongside break image import, `BrowserBridge.smokeCheck()`,
 `BreakSoundPlayer.smokeCheck()`, `ActivityMonitor.smokeCheck()`,
 `BreakWidgetPublisher.smokeCheck()`, `CalendarPauseMonitor.smokeCheck()`,
 bundled `WinkScriptCommand.smokeCheck()`, `ScreenTimeTracker` persistence
-and pruning, and `BreakWidgetSnapshot` state. `--smoke-test --show-windows` additionally
+and pruning, and `BreakWidgetSnapshot` state. Before `NSApplication` starts,
+image loading uses the existing 3,840-pixel fallback and a bitmap representation
+so background checks can run without contacting the window server.
+`--smoke-test --show-windows` additionally
 exercises live dashboard window sizing, full-height sidebar layout, controller
 release, status menu updates and no-op KVO suppression, global hot keys,
 AppleScript commands, pixel-rendered break images and CIImage blur contrast,

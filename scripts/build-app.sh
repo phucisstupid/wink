@@ -127,8 +127,8 @@ APP_BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_
 read -r -a APP_ARCHS <<< "$(lipo -archs "$APP_DIR/Contents/MacOS/Wink")"
 for ARCH in "${APP_ARCHS[@]}"; do
     lipo "$WIDGET_BUNDLE/Contents/MacOS/WinkWidget" -verify_arch "$ARCH"
-    APP_LINKED_SDK="$(otool -arch "$ARCH" -l "$APP_DIR/Contents/MacOS/Wink" | awk '/cmd LC_BUILD_VERSION/{f=1} f && $1=="sdk"{print $2; exit}')"
-    WIDGET_LINKED_SDK="$(otool -arch "$ARCH" -l "$WIDGET_BUNDLE/Contents/MacOS/WinkWidget" | awk '/cmd LC_BUILD_VERSION/{f=1} f && $1=="sdk"{print $2; exit}')"
+    APP_LINKED_SDK="$(otool -arch "$ARCH" -l "$APP_DIR/Contents/MacOS/Wink" | awk '/cmd LC_BUILD_VERSION/{f=1} f && $1=="sdk"{print $2; f=0}')"
+    WIDGET_LINKED_SDK="$(otool -arch "$ARCH" -l "$WIDGET_BUNDLE/Contents/MacOS/WinkWidget" | awk '/cmd LC_BUILD_VERSION/{f=1} f && $1=="sdk"{print $2; f=0}')"
     [[ "$APP_LINKED_SDK" == "$EXPECTED_SDK" ]]
     [[ "$WIDGET_LINKED_SDK" == "$EXPECTED_SDK" ]]
 done

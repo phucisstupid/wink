@@ -350,7 +350,10 @@ private struct HeadsUpLeaf: View {
                 }
                 .disabled(!model.canSnooze)
                 Button("Start Now") { model.startNextBreak() }
-                    .buttonStyle(BreakButtonStyle(prominent: true))
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                    // The panel's glass can otherwise replace the blue fill with a neutral one.
+                    .environment(\.backgroundMaterial, nil)
             }
             .controlSize(.large)
             .onGeometryChange(for: CGFloat.self, of: WellnessReminderView.leadingCorner, action: onCorner)

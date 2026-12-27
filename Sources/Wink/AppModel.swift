@@ -861,11 +861,10 @@ final class AppModel: ObservableObject {
     }
 
     func prewarmBreakImageAsync() {
-        let maxPixelSize = Self.maxBreakImagePixels()
-        guard settings.breakTheme == "blurImage",
-            breakImage == nil || breakImageLoadedMaxPixels < maxPixelSize,
-            let path = settings.breakImagePath, breakImagePrewarmTask == nil
+        guard settings.breakTheme == "blurImage", let path = settings.breakImagePath, breakImagePrewarmTask == nil
         else { return }
+        let maxPixelSize = Self.maxBreakImagePixels()
+        guard breakImage == nil || breakImageLoadedMaxPixels < maxPixelSize else { return }
         breakImageLoadGeneration += 1
         let generation = breakImageLoadGeneration
         breakImagePrewarmTask = Task { [weak self] in
@@ -879,8 +878,7 @@ final class AppModel: ObservableObject {
             else { return }
             if let cgImage {
                 self.breakImageLoadedMaxPixels = maxPixelSize
-                self.breakImage = NSImage(
-                    cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                self.breakImage = Self.makeBreakImage(cgImage)
             } else if let fallback = NSImage(contentsOfFile: path), fallback.isValid {
                 self.breakImageLoadedMaxPixels = maxPixelSize
                 self.breakImage = fallback
@@ -3903,7 +3901,9 @@ final class AppModel: ObservableObject {
     }
 
     private static func maxBreakImagePixels() -> Int {
-        let pixels = NSScreen.screens.reduce(0) { largest, screen in
+        // Background checks run before NSApplication and have no display to target.
+        let screens = NSApp == nil ? [] : NSScreen.screens
+        let pixels = screens.reduce(0) { largest, screen in
             let frame = screen.frame
             let scale = max(1, screen.backingScaleFactor)
             return max(largest, Int(ceil(max(frame.width, frame.height) * scale)))
@@ -3935,10 +3935,17 @@ final class AppModel: ObservableObject {
         return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
     }
 
+    private static func makeBreakImage(_ cgImage: CGImage) -> NSImage {
+        let size = NSSize(width: cgImage.width, height: cgImage.height)
+        // The convenience initializer queries the display even when running without a UI.
+        if NSApp != nil { return NSImage(cgImage: cgImage, size: size) }
+        let image = NSImage(size: size)
+        image.addRepresentation(NSBitmapImageRep(cgImage: cgImage))
+        return image
+    }
+
     private static func loadBreakImage(at path: String?, maxPixelSize: Int) -> NSImage? {
-        if let cgImage = loadBreakCGImage(at: path, maxPixelSize: maxPixelSize) {
-            return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        }
+        if let cgImage = loadBreakCGImage(at: path, maxPixelSize: maxPixelSize) { return makeBreakImage(cgImage) }
         guard let path, let image = NSImage(contentsOfFile: path), image.isValid else { return nil }
         return image
     }
