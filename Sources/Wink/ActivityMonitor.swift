@@ -313,6 +313,21 @@ private final class MediaSensor: @unchecked Sendable {
         var output = ProcessSignal()
     }
 
+    private struct AudioProperty: Hashable {
+        let object: AudioObjectID
+        let selector: AudioObjectPropertySelector
+        let scope: AudioObjectPropertyScope
+
+        init(
+            _ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+            scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+        ) {
+            self.object = object
+            self.selector = selector
+            self.scope = scope
+        }
+    }
+
     private struct FallbackDeviceEntry {
         var isInput: Bool
         var isOutput: Bool
@@ -337,6 +352,8 @@ private final class MediaSensor: @unchecked Sendable {
     private var systemAudioListeners: [(selector: AudioObjectPropertySelector, id: Int)] = []
     private var processMap: [AudioObjectID: ProcessEntry] = [:]
     private var processRetry: DispatchSourceTimer?
+    private var microphoneListeners: [AudioProperty: Int] = [:]
+    private var microphoneRunning = false
     private var fallbackDeviceMap: [AudioObjectID: FallbackDeviceEntry] = [:]
     private var cmioDeviceListListenerID: Int?
     private var cameraMap: [CMIODeviceID: CameraEntry] = [:]
@@ -400,10 +417,12 @@ private final class MediaSensor: @unchecked Sendable {
 
     // MARK: - CoreAudio / CoreMediaIO C-Proc Registration
 
-    private static func audioAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+    private static func audioAddress(
+        _ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
             mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
+            mScope: scope,
             mElement: kAudioObjectPropertyElementMain
         )
     }
@@ -422,10 +441,11 @@ private final class MediaSensor: @unchecked Sendable {
     private func addAudioListener(
         object: AudioObjectID,
         selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
         handler: @escaping @Sendable () -> Void
     ) -> Int? {
         let id = MediaListenerRegistry.shared.register(queue: queue, handler: handler)
-        var address = Self.audioAddress(selector)
+        var address = Self.audioAddress(selector, scope: scope)
         let status = AudioObjectAddPropertyListener(
             object, &address, audioPropertyListenerProc, UnsafeMutableRawPointer(bitPattern: id)
         )
@@ -439,11 +459,12 @@ private final class MediaSensor: @unchecked Sendable {
     private func removeAudioListener(
         object: AudioObjectID,
         selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
         id: Int?
     ) {
         guard let id else { return }
         MediaListenerRegistry.shared.unregister(id)
-        var address = Self.audioAddress(selector)
+        var address = Self.audioAddress(selector, scope: scope)
         _ = AudioObjectRemovePropertyListener(
             object, &address, audioPropertyListenerProc, UnsafeMutableRawPointer(bitPattern: id)
         )
@@ -489,30 +510,86 @@ private final class MediaSensor: @unchecked Sendable {
         return value
     }
 
-    private static func defaultDeviceRunning(_ selector: AudioObjectPropertySelector) -> Bool {
-        guard let device = readUInt32(AudioObjectID(kAudioObjectSystemObject), selector),
-            device != kAudioObjectUnknown
-        else { return false }
-        return readUInt32(device, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
+    private static func audioObjects(_ property: AudioProperty) -> [AudioObjectID]? {
+        var address = audioAddress(property.selector, scope: property.scope)
+        var size: UInt32 = 0
+        let stride = MemoryLayout<AudioObjectID>.stride
+        guard AudioObjectGetPropertyDataSize(property.object, &address, 0, nil, &size) == noErr else { return nil }
+        guard Int(size) >= stride else { return [] }
+        var objects = [AudioObjectID](repeating: 0, count: Int(size) / stride)
+        var dataSize: UInt32 = 0
+        let status = objects.withUnsafeMutableBytes { buffer -> OSStatus in
+            guard let baseAddress = buffer.baseAddress else { return OSStatus(kAudioHardwareUnspecifiedError) }
+            dataSize = UInt32(buffer.count)
+            return AudioObjectGetPropertyData(property.object, &address, 0, nil, &dataSize, baseAddress)
+        }
+        guard status == noErr else { return nil }
+        return Array(objects.prefix(Int(dataSize) / stride))
     }
 
     @available(macOS 14.2, *)
     private static func audioProcesses() -> [AudioObjectID]? {
-        var address = audioAddress(kAudioHardwarePropertyProcessObjectList)
-        var size: UInt32 = 0
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        let stride = MemoryLayout<AudioObjectID>.stride
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
-        guard Int(size) >= stride else { return [] }
-        var processes = [AudioObjectID](repeating: 0, count: Int(size) / stride)
-        var dataSize: UInt32 = 0
-        let status = processes.withUnsafeMutableBytes { buffer -> OSStatus in
-            guard let baseAddress = buffer.baseAddress else { return OSStatus(kAudioHardwareUnspecifiedError) }
-            dataSize = UInt32(buffer.count)
-            return AudioObjectGetPropertyData(system, &address, 0, nil, &dataSize, baseAddress)
+        audioObjects(AudioProperty(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList))
+    }
+
+    private enum InputSource {
+        case activeProcess(AudioObjectID)
+        case defaultDevice(AudioObjectID)
+    }
+
+    // A process can report running input for system audio without using any microphone.
+    // Subscribe before each read so a route or device change cannot race the initial check.
+    private static func microphoneInUse(
+        _ source: InputSource,
+        objects: (AudioProperty) -> [AudioObjectID]? = audioObjects,
+        value: (AudioObjectID, AudioObjectPropertySelector) -> UInt32? = readUInt32,
+        observe: (AudioProperty) -> Void = { _ in }
+    ) -> Bool? {
+        let devices: [AudioObjectID]
+        switch source {
+        case .activeProcess(let process):
+            guard #available(macOS 14.2, *) else { return false }
+            let inputs = AudioProperty(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput)
+            observe(inputs)
+            guard let routes = objects(inputs) else { return nil }
+            devices = routes
+        case .defaultDevice(let device):
+            devices = [device]
         }
-        guard status == noErr else { return nil }
-        return Array(processes.prefix(min(processes.count, Int(dataSize) / stride)))
+
+        var failed = false
+        for device in devices where device != kAudioObjectUnknown {
+            observe(AudioProperty(device, kAudioDevicePropertyDeviceIsRunningSomewhere))
+            guard let running = value(device, kAudioDevicePropertyDeviceIsRunningSomewhere) else {
+                failed = true
+                continue
+            }
+            guard running == 1 else { continue }
+            let inputs = AudioProperty(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
+            observe(inputs)
+            guard let streams = objects(inputs), let transport = value(device, kAudioDevicePropertyTransportType) else {
+                failed = true
+                continue
+            }
+            guard !streams.isEmpty, transport != kAudioDeviceTransportTypeVirtual else { continue }
+            if transport == kAudioDeviceTransportTypeAggregate {
+                // A system audio tap can expose streams through an aggregate with no hardware.
+                let members = AudioProperty(device, kAudioAggregateDevicePropertyActiveSubDeviceList)
+                observe(members)
+                guard let devices = objects(members) else {
+                    failed = true
+                    continue
+                }
+                guard !devices.isEmpty else { continue }
+            }
+            if case .defaultDevice = source {
+                // Without per-process direction, playback can also start a duplex device.
+                let outputs = AudioProperty(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+                guard objects(outputs)?.isEmpty == true else { continue }
+            }
+            return true
+        }
+        return failed ? nil : false
     }
 
     @available(macOS 14.2, *)
@@ -572,6 +649,7 @@ private final class MediaSensor: @unchecked Sendable {
                 }
                 if meetings && !snapshot.microphoneRunning
                     && readUInt32(process, kAudioProcessPropertyIsRunningInput) == 1
+                    && microphoneInUse(.activeProcess(process)) == true
                 {
                     snapshot.microphoneRunning = true
                 }
@@ -584,10 +662,14 @@ private final class MediaSensor: @unchecked Sendable {
             }
         } else {
             snapshot.usesProcessList = false
-            if meetings {
-                snapshot.microphoneRunning = defaultDeviceRunning(kAudioHardwarePropertyDefaultInputDevice)
+            let system = AudioObjectID(kAudioObjectSystemObject)
+            if meetings, let device = readUInt32(system, kAudioHardwarePropertyDefaultInputDevice) {
+                snapshot.microphoneRunning = microphoneInUse(.defaultDevice(device)) == true
             }
-            snapshot.fallbackOutputRunning = defaultDeviceRunning(kAudioHardwarePropertyDefaultOutputDevice)
+            if let device = readUInt32(system, kAudioHardwarePropertyDefaultOutputDevice), device != kAudioObjectUnknown
+            {
+                snapshot.fallbackOutputRunning = readUInt32(device, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
+            }
         }
         if meetings, !snapshot.microphoneRunning, let cameras = cmioInputDevices() {
             snapshot.cameraRunning = cameras.contains(where: isCameraRunning)
@@ -711,6 +793,8 @@ private final class MediaSensor: @unchecked Sendable {
             }
         }
         processMap.removeAll()
+        removeMicrophoneListeners()
+        microphoneRunning = false
 
         for (device, entry) in fallbackDeviceMap {
             removeAudioListener(
@@ -752,7 +836,7 @@ private final class MediaSensor: @unchecked Sendable {
                         guard entry.input.running != running else { return }
                         entry.input.running = running
                         self.processMap[process] = entry
-                        self.publish()
+                        self.inputChanged()
                     } else {
                         let oldBundle = entry.bundleID
                         if running == true && oldBundle == nil { entry.bundleID = Self.bundleID(for: process) }
@@ -771,9 +855,54 @@ private final class MediaSensor: @unchecked Sendable {
             }, read: { Self.readUInt32(process, selector) })
     }
 
+    private func removeMicrophoneListeners(except wanted: Set<AudioProperty> = []) {
+        for property in microphoneListeners.keys where !wanted.contains(property) {
+            removeAudioListener(
+                object: property.object, selector: property.selector, scope: property.scope,
+                id: microphoneListeners.removeValue(forKey: property))
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private func inputChanged() {
+        if syncMicrophone() { setProcessRetry(true) }
+        publish()
+    }
+
+    // Watch only the routes of processes with active input. A valid empty route is idle,
+    // so it needs a change listener but must not keep the retry timer running.
+    @available(macOS 14.2, *)
+    private func syncMicrophone() -> Bool {
+        var wanted = Set<AudioProperty>()
+        var needsRetry = false
+        microphoneRunning = false
+        func observe(_ property: AudioProperty) {
+            guard wanted.insert(property).inserted, microphoneListeners[property] == nil else { return }
+            let id = addAudioListener(
+                object: property.object, selector: property.selector, scope: property.scope
+            ) { [weak self] in
+                self?.inputChanged()
+            }
+            microphoneListeners[property] = id
+            if id == nil { needsRetry = true }
+        }
+
+        for (process, entry) in processMap where queueState.meetings && entry.input.running == true {
+            let active = Self.microphoneInUse(.activeProcess(process), observe: observe)
+            if active == nil { needsRetry = true }
+            if active == true {
+                microphoneRunning = true
+                break
+            }
+        }
+        removeMicrophoneListeners(except: wanted)
+        return needsRetry
+    }
+
     @available(macOS 14.2, *)
     private func syncProcesses(_ initialList: [AudioObjectID]? = nil) {
         guard let processes = initialList ?? Self.audioProcesses() else {
+            _ = syncMicrophone()
             setProcessRetry(true)
             return
         }
@@ -830,7 +959,8 @@ private final class MediaSensor: @unchecked Sendable {
             }
             processMap[process] = entry
         }
-        setProcessRetry(needsRetry)
+        let microphoneNeedsRetry = syncMicrophone()
+        setProcessRetry(needsRetry || microphoneNeedsRetry)
     }
 
     private func syncFallbackDevices() {
@@ -939,10 +1069,8 @@ private final class MediaSensor: @unchecked Sendable {
             next.usesProcessList = queueState.usesProcessList
             next.cameraRunning = queueState.meetings && cameraMap.values.contains { $0.isRunning }
             if queueState.usesProcessList {
+                next.microphoneRunning = queueState.meetings && microphoneRunning
                 for entry in processMap.values {
-                    if queueState.meetings && entry.input.running == true {
-                        next.microphoneRunning = true
-                    }
                     if entry.output.running == true, let bundleID = entry.bundleID,
                         MediaBundleClassifier.isRelevantOutput(
                             bundleID, meetings: queueState.meetings, video: queueState.video)
@@ -952,9 +1080,11 @@ private final class MediaSensor: @unchecked Sendable {
                 }
             } else {
                 for (device, entry) in fallbackDeviceMap {
-                    let running = Self.readUInt32(device, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
-                    if entry.isInput && running { next.microphoneRunning = true }
-                    if entry.isOutput && running { next.fallbackOutputRunning = true }
+                    if entry.isInput { next.microphoneRunning = Self.microphoneInUse(.defaultDevice(device)) == true }
+                    if entry.isOutput {
+                        next.fallbackOutputRunning =
+                            Self.readUInt32(device, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
+                    }
                 }
             }
         }
@@ -970,6 +1100,60 @@ private final class MediaSensor: @unchecked Sendable {
         if let callback {
             Task { @MainActor in callback(next) }
         }
+    }
+
+    static func smokeCheckMicrophoneInput() -> Bool {
+        guard #available(macOS 14.2, *) else { return true }
+        let process: AudioObjectID = 10
+        let speaker: AudioObjectID = 11
+        let microphone: AudioObjectID = 12
+        let headset: AudioObjectID = 13
+        let loopback: AudioObjectID = 14
+        let tap: AudioObjectID = 15
+        let route = AudioProperty(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput)
+        let running = AudioProperty(microphone, kAudioDevicePropertyDeviceIsRunningSomewhere)
+        var observed = Set<AudioProperty>()
+        var devices: [AudioObjectID]? = []
+        var micRunning = false
+
+        func check(_ source: InputSource) -> Bool? {
+            observed.removeAll()
+            return microphoneInUse(
+                source,
+                objects: { property in
+                    if property == route { return devices }
+                    if property.selector == kAudioAggregateDevicePropertyActiveSubDeviceList { return [] }
+                    guard property.selector == kAudioDevicePropertyStreams else { return nil }
+                    if property.scope == kAudioObjectPropertyScopeInput {
+                        return property.object == speaker ? [] : [21]
+                    }
+                    return property.object == microphone ? [] : [22]
+                },
+                value: { device, selector in
+                    if selector == kAudioDevicePropertyDeviceIsRunningSomewhere {
+                        return device == microphone && !micRunning ? 0 : 1
+                    }
+                    guard selector == kAudioDevicePropertyTransportType else { return nil }
+                    if device == loopback { return kAudioDeviceTransportTypeVirtual }
+                    if device == tap { return kAudioDeviceTransportTypeAggregate }
+                    return kAudioDeviceTransportTypeUSB
+                },
+                observe: { observed.insert($0) })
+        }
+
+        // The process input flag stays set throughout these route and hardware changes.
+        let active = InputSource.activeProcess(process)
+        guard check(active) == false, observed == [route] else { return false }
+        devices = [speaker, loopback, tap, microphone]
+        guard check(active) == false, observed.contains(running) else { return false }
+        micRunning = true
+        guard check(active) == true, check(.defaultDevice(microphone)) == true else { return false }
+        micRunning = false
+        guard check(active) == false else { return false }
+        devices = [headset]
+        guard check(active) == true, check(.defaultDevice(headset)) == false else { return false }
+        devices = nil
+        return check(active) == nil
     }
 
     static func smokeCheckProcessRetry() -> Bool {
@@ -1615,6 +1799,7 @@ final class ActivityMonitor {
                 CGRect(x: 0, y: 24, width: 1920, height: 1056),
                 display: CGRect(x: 0, y: 0, width: 1920, height: 1080))
             && FrontmostAppCache.smokeCheck()
+            && MediaSensor.smokeCheckMicrophoneInput()
             && MediaSensor.smokeCheckProcessRetry()
             && MediaSensor.smokeCheckGenerationFence()
             && MediaSensor.smokeCheckListenerRemoval()

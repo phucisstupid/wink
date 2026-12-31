@@ -161,12 +161,19 @@ current/previous foreground application (`FrontmostAppCache`) and display geomet
 (`DisplayBoundsCache`) from workspace activation, termination, display, and Space
 notifications to avoid repeated LaunchServices XPC and Quartz queries on timer ticks.
 The model receives a media update only when meeting or video activity changes
-or the meeting pause reason changes; audio-output listeners and snapshots filter
-to meeting, browser, video, and WebKit bundles while microphone input remains
-monitored across all processes.
-On macOS 14.2 and later, a failed process listener or property read arms one
-shared two-second retry timer on the media queue. Retries refresh missing signals
-and leave healthy subscriptions in place. Recovery or teardown cancels the timer.
+or the meeting pause reason changes. Audio-output listeners and snapshots filter
+to meeting, browser, video, and WebKit bundles.
+
+On macOS 14.2 and later, Wink checks input across all processes. A microphone
+pause requires a process with active input routed to a running device with
+input streams. Empty routes, output-only devices, virtual inputs, and aggregates
+without hardware members are ignored. Both the initial snapshot and live
+updates use this check. Wink observes route and device changes while input is
+active, so a microphone can stop or switch while the process stays active.
+Failed reads or registrations share a two-second retry timer on the media
+queue. An empty route is a valid result and does not trigger retries.
+Without per-process information, Wink checks the default input and skips
+devices that also have output streams because playback alone can start them.
 Games are recognized using the foreground app's bundle
 category (memoized per app URL). Each selected app can pause breaks whenever it is in front, or only
 while its visible window fills a display. The full-screen check uses Quartz
