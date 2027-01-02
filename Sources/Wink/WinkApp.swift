@@ -5,12 +5,8 @@ enum WinkEntry {
     @MainActor
     static func main() {
         let arguments = CommandLine.arguments
-        if arguments.count > 1, arguments[1] == "--browser-bridge" {
-            if arguments.count >= 3, let browser = SupportedBrowser(rawValue: arguments[2]) {
-                BrowserNativeHost.run(for: browser)
-            }
-            return
-        }
+        // Wrappers installed by older versions must never start a second menu bar app.
+        guard arguments.dropFirst().first != "--browser-bridge" else { return }
         if arguments.contains("--smoke-test") && !arguments.contains("--show-windows")
             && !arguments.contains("--interactive")
         {

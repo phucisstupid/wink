@@ -153,7 +153,6 @@ final class AppModel: ObservableObject {
     private var hasPendingSliderPersistence = false
     private var sliderPersistTimer: Timer?
     let screenTime: ScreenTimeTracker
-    private let browserBridge: BrowserBridge
     private let breakShortcutRunner = BreakShortcutRunner()
 
     var currentCalendar: Calendar { isSchedulerRunning ? systemCalendar : .current }
@@ -205,7 +204,6 @@ final class AppModel: ObservableObject {
             isStopped = defaults.bool(forKey: "remindersStopped.v1")
         }
         screenTime = ScreenTimeTracker(directory: persists ? self.breakImageDirectory : nil)
-        browserBridge = BrowserBridge(dataDirectory: persists ? self.breakImageDirectory : nil)
         if eagerBreakImage, let path = restored.breakImagePath {
             let initialMaxPixels = Self.maxBreakImagePixels()
             let loaded = Self.loadBreakImage(at: path, maxPixelSize: initialMaxPixels)
@@ -238,7 +236,6 @@ final class AppModel: ObservableObject {
         systemCalendar = .current
         resetElapsedAnchor(now: now)
         lastTrackedApp = currentFrontmostApp()
-        browserBridge.invalidateRegistrationCache()
         synchronizeDisplayObserver()
         reloadFocusFilter(now: now, force: true)
         pulse(now: now)
@@ -273,7 +270,6 @@ final class AppModel: ObservableObject {
         fullWakeDate = nil
         lastPublishedPlannedSecond = nil
         screenTime.save(now: now)
-        browserBridge.stop()
     }
 
     private func synchronizeDisplayObserver() {
@@ -1079,7 +1075,6 @@ final class AppModel: ObservableObject {
     private var isWaitingForScreenTimeIdleReturn: Bool {
         (wasIdleBeyondScreenTime || lastObservedIdle >= 120)
             && persists && settings.recordScreenTime && !isPreviewing && engine.phase == .focusing
-            && !(settings.browser.tracksDomains && hasRegisteredBrowser)
     }
 
     private func liveElapsed(at now: Date) -> TimeInterval {
@@ -1089,16 +1084,6 @@ final class AppModel: ObservableObject {
             ? max(2.0, min(max(0, uptime - lastPulseUptime) + 0.5, 86_400))
             : 2.0
         return max(0, min(now.timeIntervalSince(lastPulseAt), maxElapsed))
-    }
-
-    private func sampleScreenTime(
-        now: Date, recordedEnd: Date? = nil, elapsed: TimeInterval, tracking: Bool, perApp: Bool,
-        browser: BrowserBridge?, calendar: Calendar, appOverride: (bundleID: String, name: String)? = nil,
-        respectNilOverride: Bool = false
-    ) {
-        screenTime.sample(
-            now: now, recordedEnd: recordedEnd, elapsed: elapsed, tracking: tracking, perApp: perApp,
-            browser: browser, calendar: calendar, appOverride: appOverride, respectNilOverride: respectNilOverride)
     }
 
     @discardableResult
@@ -1134,13 +1119,12 @@ final class AppModel: ObservableObject {
         }
 
         if persists && (settingsToUse.recordScreenTime || dayChanged) {
-            sampleScreenTime(
+            screenTime.sample(
                 now: now,
                 recordedEnd: trackedEnd,
                 elapsed: trackedElapsed,
                 tracking: trackedElapsed > 0,
                 perApp: settingsToUse.recordAppUsage,
-                browser: settingsToUse.browser.tracksDomains ? browserBridge : nil,
                 calendar: calendar,
                 appOverride: appOverride,
                 respectNilOverride: !attributeToCurrentApp)
@@ -1302,14 +1286,6 @@ final class AppModel: ObservableObject {
         pulse(now: now, inputIdleSeconds: idle)
     }
 
-    private var hasRegisteredBrowser: Bool {
-        browserBridge.hasRegisteredBrowser
-    }
-
-    private func nextBrowserHeartbeatDate(now: Date) -> Date? {
-        browserBridge.nextHeartbeatDate(now: now)
-    }
-
     private func nextActivityMonitorWake(now: Date) -> Date? {
         guard adaptivePauseReasonProvider == nil else { return nil }
         return activityMonitor.nextReevalDate(after: now)
@@ -1331,11 +1307,7 @@ final class AppModel: ObservableObject {
         if engine.isStrictBreak {
             let remaining = max(
                 0.05, engine.countdownDeadline.map { $0.timeIntervalSince(now) } ?? Double(engine.remainingSeconds))
-            var next = now.addingTimeInterval(remaining)
-            if !hidesStrictBreakWindows, let browserWake = nextBrowserHeartbeatDate(now: now) {
-                next = min(next, browserWake)
-            }
-            return (next, 0.05, false)
+            return (now.addingTimeInterval(remaining), 0.05, false)
         }
         if isSleeping || isDisplaySleeping || isLocked {
             return (nil, 0, false)
@@ -1354,9 +1326,6 @@ final class AppModel: ObservableObject {
         let calendar = currentCalendar
         if let expiry = reminderExpiresAt { cap(max(now.addingTimeInterval(0.02), expiry), tight: true) }
         if let expiry = escapeExpiresAt { cap(max(now.addingTimeInterval(0.02), expiry), tight: true) }
-        if let browserWake = nextBrowserHeartbeatDate(now: now) {
-            cap(browserWake, tight: true)
-        }
         if isStopped && !engine.hasActiveBreak {
             return (next, next != nil ? 0.05 : 0, false)
         }
@@ -1461,9 +1430,7 @@ final class AppModel: ObservableObject {
         }
         if persists && settings.recordScreenTime && !isPreviewing && engine.phase == .focusing {
             let curIdle = idle.isFinite ? max(0, idle) : 0
-            if settings.browser.tracksDomains && hasRegisteredBrowser {
-                cap(now.addingTimeInterval(2.0), tight: false)
-            } else if wasIdleBeyondScreenTime && curIdle < 120 {
+            if wasIdleBeyondScreenTime && curIdle < 120 {
                 cap(now.addingTimeInterval(0.02), tight: true)
             } else if curIdle < 120 {
                 // After the cutoff, the live countdown tick already checks for returning input.
@@ -1974,7 +1941,6 @@ final class AppModel: ObservableObject {
             ("Reminder expiry", reminderSmokeCheck()),
             ("Reset settings", resetSettingsSmokeCheck()),
             ("Break image import", breakImageSmokeCheck { $0.breakImage != nil }),
-            ("Browser bridge", BrowserBridge.smokeCheck()),
             ("Break sound player", BreakSoundPlayer.smokeCheck()),
             ("Activity monitor", ActivityMonitor.smokeCheck()),
             ("Work hours and grace period", workHoursAndGraceSmokeCheck()),
@@ -2797,9 +2763,9 @@ final class AppModel: ObservableObject {
             let pruned = calendar.date(byAdding: .day, value: -95, to: noon)
         else { return false }
         let tracker = ScreenTimeTracker(directory: directory)
-        tracker.sample(now: pruned, elapsed: 10, tracking: true, perApp: false, browser: nil, calendar: calendar)
-        tracker.sample(now: retained, elapsed: 10, tracking: true, perApp: false, browser: nil, calendar: calendar)
-        tracker.sample(now: noon, elapsed: 10, tracking: true, perApp: false, browser: nil, calendar: calendar)
+        tracker.sample(now: pruned, elapsed: 10, tracking: true, perApp: false, calendar: calendar)
+        tracker.sample(now: retained, elapsed: 10, tracking: true, perApp: false, calendar: calendar)
+        tracker.sample(now: noon, elapsed: 10, tracking: true, perApp: false, calendar: calendar)
         tracker.save(now: noon)
         let reloaded = ScreenTimeTracker(directory: directory)
         guard reloaded.log.day(containing: noon, calendar: calendar).total == 10,
@@ -2820,7 +2786,7 @@ final class AppModel: ObservableObject {
         guard large.log.day(containing: noon, calendar: calendar).total == 10,
             large.log.day(containing: retained, calendar: calendar).total == 10
         else { return false }
-        large.sample(now: noon, elapsed: 5, tracking: true, perApp: false, browser: nil, calendar: calendar)
+        large.sample(now: noon, elapsed: 5, tracking: true, perApp: false, calendar: calendar)
         large.save(now: noon)
         let afterLargeSave = ScreenTimeTracker(directory: directory)
         guard afterLargeSave.log.day(containing: noon, calendar: calendar).total == 15,
@@ -2832,14 +2798,14 @@ final class AppModel: ObservableObject {
         guard (try? corrupt.write(to: file, options: .atomic)) != nil else { return false }
         let failed = ScreenTimeTracker(directory: directory)
         guard failed.log.isEmpty else { return false }
-        failed.sample(now: noon, elapsed: 20, tracking: true, perApp: false, browser: nil, calendar: calendar)
+        failed.sample(now: noon, elapsed: 20, tracking: true, perApp: false, calendar: calendar)
         failed.save(now: noon)
         guard (try? Data(contentsOf: file)) == corrupt else { return false }
         failed.clear()
         guard (try? Data(contentsOf: file)) != corrupt, ScreenTimeTracker(directory: directory).log.isEmpty else {
             return false
         }
-        failed.sample(now: noon, elapsed: 7, tracking: true, perApp: false, browser: nil, calendar: calendar)
+        failed.sample(now: noon, elapsed: 7, tracking: true, perApp: false, calendar: calendar)
         failed.save(now: noon)
         guard ScreenTimeTracker(directory: directory).log.day(containing: noon, calendar: calendar).total == 7 else {
             return false
@@ -3631,23 +3597,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func publishBrowserBridge(now: Date = Date()) {
-        browserBridge.publish(
-            preferences: settings.browser, tracksScreenTime: settings.recordScreenTime,
-            resting: engine.phase == .resting && !isPreviewing, strict: engine.isStrictBreak,
-            strictDeadline: engine.isStrictBreak ? engine.countdownDeadline : nil, now: now)
-    }
-
-    func invalidateBrowserRegistrationCache() {
-        browserBridge.invalidateRegistrationCache()
-    }
-
-    func refreshBrowserBridge(now: Date = Date()) {
-        browserBridge.invalidateRegistrationCache()
-        publishBrowserBridge(now: now)
-        rescheduleTimer(now: now)
-    }
-
     func refreshLaunchAtLoginStatus() {
         guard persists else { return }
         let status = SMAppService.mainApp.status
@@ -3666,7 +3615,6 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshPresentation(now: Date = Date(), idle: TimeInterval? = nil) {
-        publishBrowserBridge(now: now)
         let status = timerStatus(at: now)
         if publishesWidget {
             breakWidgetPublisher.publish(engine: engine, stopped: isStopped, scheduledDate: status.scheduledDate)
@@ -4628,8 +4576,8 @@ final class AppModel: ObservableObject {
 
         // 9. Per-app attribution credits outgoing appOverride and avoids falling back to incoming app when omitted.
         let appRevBefore = model.screenTime.revision
-        model.sampleScreenTime(
-            now: base.addingTimeInterval(4300), elapsed: 15, tracking: true, perApp: true, browser: nil,
+        model.screenTime.sample(
+            now: base.addingTimeInterval(4300), elapsed: 15, tracking: true, perApp: true,
             calendar: calendar, appOverride: ("org.example.Outgoing", "Outgoing"))
         guard model.screenTime.revision > appRevBefore,
             let outgoing = model.screenTime.log.day(containing: base, calendar: calendar)
@@ -4656,59 +4604,22 @@ final class AppModel: ObservableObject {
             return false
         }
 
-        // 11. Late sample straddling 120s idle cutoff still attributes website using actual now.
-        let domainNow = base.addingTimeInterval(4350)
-        let browserFiles = BrowserBridgeFiles(dataDirectory: directory)
-        model.settings.browser.tracksDomains = true
-        syntheticNow = domainNow.addingTimeInterval(-10)
+        // 11. A late sample credits only the active portion to the foreground app.
+        syntheticNow = base.addingTimeInterval(4340)
         syntheticIdle = 115
         model.clearHistory()
         model.engine = BreakEngine(settings: model.settings, now: syntheticNow)
         model.begin()
-        let report = browserFiles.report(for: .chrome, connection: UUID())
-        guard (try? browserFiles.prepare()) != nil,
-            (try? BrowserBridgeFiles.write(
-                BrowserDomainReport(date: domainNow, hostname: "example.com", changedAt: syntheticNow),
-                at: report)) != nil,
-            (try? FileManager.default.setAttributes([.modificationDate: domainNow], ofItemAtPath: report.path)) != nil
-        else { return false }
-        syntheticNow = domainNow
+        syntheticNow = syntheticNow.addingTimeInterval(10)
         syntheticIdle = 125
         syntheticUptime += 10
         model.flushPreTransitionElapsed(
-            now: domainNow, idle: 125,
-            appOverride: (SupportedBrowser.chrome.bundleIdentifier, "Google Chrome"))
+            now: syntheticNow, idle: syntheticIdle, appOverride: ("org.example.Editor", "Editor"))
         model.stop()
-        let websiteSeconds = model.screenTime.log.day(containing: domainNow, calendar: calendar).websites["example.com"]
-        guard model.wasIdleBeyondScreenTime, abs((websiteSeconds ?? 0) - 5) < 0.01 else { return false }
-
-        // Delayed idle sample (115-125s -> [t-10, t-5]) with tab opened at idle second 119 (t-6)
-        // credits only 1s to the website while preserving 5s total and app screen time.
-        syntheticNow = domainNow.addingTimeInterval(-10)
-        syntheticIdle = 115
-        model.clearHistory()
-        model.engine = BreakEngine(settings: model.settings, now: syntheticNow)
-        model.begin()
-        guard
-            (try? BrowserBridgeFiles.write(
-                BrowserDomainReport(
-                    date: domainNow, hostname: "partial.example", changedAt: domainNow.addingTimeInterval(-6)),
-                at: report)) != nil,
-            (try? FileManager.default.setAttributes([.modificationDate: domainNow], ofItemAtPath: report.path)) != nil
+        let partialDay = model.screenTime.log.day(containing: syntheticNow, calendar: calendar)
+        guard model.wasIdleBeyondScreenTime, abs(partialDay.total - 5) < 0.01,
+            abs((partialDay.applications["org.example.Editor"]?.seconds ?? 0) - 5) < 0.01
         else { return false }
-        syntheticNow = domainNow
-        syntheticIdle = 125
-        syntheticUptime += 10
-        model.flushPreTransitionElapsed(
-            now: domainNow, idle: 125,
-            appOverride: (SupportedBrowser.chrome.bundleIdentifier, "Google Chrome"))
-        model.stop()
-        let partialDay = model.screenTime.log.day(containing: domainNow, calendar: calendar)
-        guard abs(partialDay.total - 5) < 0.01,
-            abs((partialDay.applications[SupportedBrowser.chrome.bundleIdentifier]?.seconds ?? 0) - 5) < 0.01,
-            abs((partialDay.websites["partial.example"] ?? 0) - 1) < 0.01
-        else { return false }
-        model.settings.browser.tracksDomains = false
 
         // 12. Slider edits persist immediately and leave the pending focus interval intact.
         syntheticNow = base.addingTimeInterval(4400)

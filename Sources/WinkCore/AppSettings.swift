@@ -81,7 +81,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var customWellnessReminders: [CustomWellnessReminder] = []
     public var recordScreenTime = false
     public var recordAppUsage = false
-    public var browser = BrowserPreferences()
     public var globalShortcuts: [String: ShortcutBinding] = [:]
     public var breakStartShortcut = ""
     public var breakEndShortcut = ""
@@ -98,7 +97,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init() {}
 
     public mutating func normalize() {
-        browser.normalize()
         breakStartShortcut = String(breakStartShortcut.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
         breakEndShortcut = String(breakEndShortcut.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
         globalShortcuts = ShortcutAction.allCases.reduce(into: [:]) { accepted, action in
@@ -163,7 +161,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case customWellnessReminders, wellnessPresentation
         case postureReminderEnabled, postureIntervalMinutes
         case recordScreenTime, recordAppUsage
-        case browser
         case globalShortcuts
         case breakStartShortcut, breakEndShortcut
         case launchAtLogin, appearance, breakTheme, breakImagePath, breakImageName, breakImageBlurRadius, breakMessage,
@@ -225,7 +222,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
             ?? customWellnessReminders
         recordScreenTime = (try? values.decodeIfPresent(Bool.self, forKey: .recordScreenTime)) ?? recordScreenTime
         recordAppUsage = (try? values.decodeIfPresent(Bool.self, forKey: .recordAppUsage)) ?? recordAppUsage
-        browser = (try? values.decodeIfPresent(BrowserPreferences.self, forKey: .browser)) ?? BrowserPreferences()
         globalShortcuts =
             (try? values.decodeIfPresent(LossyDictionary<ShortcutBinding>.self, forKey: .globalShortcuts))?.values
             ?? [:]

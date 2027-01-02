@@ -47,11 +47,6 @@ jobs:
           [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$(git rev-parse HEAD)" ]] || exit 1
       - name: Test timer behavior
         run: swift test
-      - name: Test browser extension
-        run: |
-          set -euo pipefail
-          node --check BrowserExtension/background.js
-          node --test Tests/BrowserExtensionTests/bridge.test.mjs
       - name: Build arm64 app and icon
         run: |
           set -euo pipefail

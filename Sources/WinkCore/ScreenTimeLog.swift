@@ -29,8 +29,8 @@ public struct ScreenTimeLog: Codable, Sendable {
     public struct Day: Codable, Sendable {
         public fileprivate(set) var total: TimeInterval = 0
         public fileprivate(set) var applications: [String: Application] = [:]
-        private var websiteSeconds: [String: TimeInterval]?
-        public var websites: [String: TimeInterval] { websiteSeconds ?? [:] }
+        // Preserve previously saved totals until the day expires or the user clears history.
+        private(set) var websiteSeconds: [String: TimeInterval]?
 
         private enum CodingKeys: String, CodingKey {
             case total, applications, websiteSeconds, hours
@@ -64,11 +64,7 @@ public struct ScreenTimeLog: Codable, Sendable {
             try values.encodeIfPresent(websiteSeconds, forKey: .websiteSeconds)
         }
 
-        fileprivate mutating func record(
-            seconds: TimeInterval,
-            application: (id: String, name: String)?,
-            website: (hostname: String, seconds: TimeInterval)?
-        ) {
+        fileprivate mutating func record(seconds: TimeInterval, application: (id: String, name: String)?) {
             total += seconds
             if let application {
                 if let index = applications.index(forKey: application.id) {
@@ -81,17 +77,6 @@ public struct ScreenTimeLog: Codable, Sendable {
                     applications[application.id] = Application(id: application.id, name: name, seconds: seconds)
                 }
             }
-            if let website, website.seconds > 0 {
-                recordWebsite(website.hostname, seconds: website.seconds)
-            }
-        }
-
-        fileprivate mutating func recordWebsite(_ website: String, seconds: TimeInterval) {
-            if websiteSeconds == nil {
-                websiteSeconds = [website: seconds]
-            } else {
-                websiteSeconds?[website, default: 0] += seconds
-            }
         }
 
         fileprivate mutating func merge(_ other: Day) {
@@ -101,8 +86,8 @@ public struct ScreenTimeLog: Codable, Sendable {
                     id: current.id, name: incoming.name.isEmpty ? current.name : incoming.name,
                     seconds: current.seconds + incoming.seconds)
             }
-            for (site, seconds) in other.websites {
-                recordWebsite(site, seconds: seconds)
+            if let legacy = other.websiteSeconds {
+                websiteSeconds = (websiteSeconds ?? [:]).merging(legacy, uniquingKeysWith: +)
             }
         }
     }
@@ -152,39 +137,20 @@ public struct ScreenTimeLog: Codable, Sendable {
     }
 
     public mutating func record(
-        from start: Date, to end: Date, application: (id: String, name: String)?, website: String? = nil,
-        websiteSince: Date? = nil,
+        from start: Date, to end: Date, application: (id: String, name: String)?,
         calendar: Calendar
     ) {
         guard start < end,
             start.timeIntervalSinceReferenceDate.isFinite,
             end.timeIntervalSinceReferenceDate.isFinite
         else { return }
-        let normalizedWebsite = website.flatMap(BrowserDomain.normalize)
-        let websiteStart: Date? =
-            if normalizedWebsite != nil {
-                if let websiteSince {
-                    websiteSince.timeIntervalSinceReferenceDate.isFinite && websiteSince < end
-                        ? max(start, websiteSince) : nil
-                } else {
-                    start
-                }
-            } else {
-                nil
-            }
         var cursor = start
         while cursor < end, let day = calendar.dateInterval(of: .day, for: cursor) {
             let stop = min(end, day.end)
             let seconds = stop.timeIntervalSince(cursor)
             guard seconds > 0 else { break }
             let key = Self.dayKey(for: day.start, calendar: calendar)
-            let websiteChunk: (hostname: String, seconds: TimeInterval)? =
-                if let normalizedWebsite, let websiteStart, websiteStart < stop {
-                    (normalizedWebsite, stop.timeIntervalSince(max(cursor, websiteStart)))
-                } else {
-                    nil
-                }
-            days[key, default: Day()].record(seconds: seconds, application: application, website: websiteChunk)
+            days[key, default: Day()].record(seconds: seconds, application: application)
             cursor = stop
         }
     }

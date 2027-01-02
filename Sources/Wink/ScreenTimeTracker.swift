@@ -94,7 +94,6 @@ final class ScreenTimeTracker {
         elapsed: TimeInterval,
         tracking: Bool,
         perApp: Bool,
-        browser: BrowserBridge?,
         calendar: Calendar,
         appOverride: (bundleID: String, name: String)? = nil,
         respectNilOverride: Bool = false
@@ -109,34 +108,18 @@ final class ScreenTimeTracker {
         if tracking && elapsed.isFinite && elapsed > 0 {
             let end = recordedEnd ?? now
             let start = end.addingTimeInterval(-elapsed)
-            let bundleID: String?
-            let appName: String?
-            if let appOverride {
-                bundleID = appOverride.bundleID
-                appName = appOverride.name
-            } else if respectNilOverride {
-                bundleID = nil
-                appName = nil
-            } else if perApp || browser != nil {
-                let foreground = FrontmostAppCache.shared.current
-                bundleID = foreground.bundleIdentifier
-                appName = foreground.localizedName ?? bundleID
-            } else {
-                bundleID = nil
-                appName = nil
-            }
-            let app: (id: String, name: String)? =
-                if perApp, let bundleID {
-                    (bundleID, appName ?? bundleID)
-                } else {
-                    nil
+            var app: (id: String, name: String)?
+            if perApp {
+                if let appOverride {
+                    app = (appOverride.bundleID, appOverride.name)
+                } else if !respectNilOverride {
+                    let foreground = FrontmostAppCache.shared.current
+                    if let id = foreground.bundleIdentifier {
+                        app = (id, foreground.localizedName ?? id)
+                    }
                 }
-            let website = bundleID.flatMap {
-                browser?.activeDomainSample(bundleID: $0, now: now, recordedEnd: recordedEnd)
             }
-            log.record(
-                from: start, to: end, application: app, website: website?.hostname, websiteSince: website?.changedAt,
-                calendar: calendar)
+            log.record(from: start, to: end, application: app, calendar: calendar)
             dirty = true
             revision &+= 1
         }

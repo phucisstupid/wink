@@ -29,6 +29,22 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(settings.wellnessPresentation.followsPointer)
     }
 
+    func testRetiredBrowserSettingsAreIgnoredAndNotSavedAgain() throws {
+        let data = Data(
+            #"""
+            {
+              "breakIntervalMinutes": 35, "recordScreenTime": true, "recordAppUsage": true,
+              "browser": {"tracksDomains": true, "blocksDomains": true, "blockedDomains": ["example.org"]}
+            }
+            """#.utf8)
+        let settings = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(settings.breakIntervalMinutes, 35)
+        XCTAssertTrue(settings.recordScreenTime)
+        XCTAssertTrue(settings.recordAppUsage)
+        let saved = try JSONEncoder().encode(settings)
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(#""browser""#))
+    }
+
     func testSavedLongBreakChoiceOverridesTheDefault() throws {
         for enabled in [true, false] {
             var settings = AppSettings()

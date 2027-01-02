@@ -113,7 +113,7 @@ struct ScheduleView: View {
                 Button("Enable Strict Lockout") { model.settings.breakPresentation.strictLockoutEnabled = true }
             } message: {
                 Text(
-                    "During a break, Wink covers all displays and disables Command-Tab and its skip controls. The break ends when the countdown finishes. Connected browsers block new website visits."
+                    "During a break, Wink covers all displays and disables Command-Tab and its skip controls. The break ends when the countdown finishes."
                 )
             }
         }

@@ -59,10 +59,6 @@ else
 fi
 cp -X "$PROJECT_ROOT/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp -X "$PROJECT_ROOT/Resources/Wink.sdef" "$APP_DIR/Contents/Resources/Wink.sdef"
-mkdir -p "$APP_DIR/Contents/Resources/BrowserExtension"
-for EXTENSION_FILE in manifest.json background.js bridge.mjs; do
-    cp -X "$PROJECT_ROOT/BrowserExtension/$EXTENSION_FILE" "$APP_DIR/Contents/Resources/BrowserExtension/"
-done
 cp -X "$PROJECT_ROOT/LICENSE" "$APP_DIR/Contents/Resources/LICENSE.txt"
 # SwiftPM does not emit the metadata macOS uses to discover Focus and Shortcuts.
 INTENTS_GATHER_FLAGS=()

@@ -85,7 +85,6 @@ struct AutomaticPauseView: View {
             } footer: {
                 Text("Enter the name of a shortcut from the Shortcuts app.")
             }
-            BrowserSettingsView(model: model)
         }
         .task(id: CalendarReloadKey(hasAccess: calendarAccess, token: calendarReloadToken)) {
             guard calendarAccess else {

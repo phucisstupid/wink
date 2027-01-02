@@ -38,8 +38,7 @@ private final class InsightsStore: ObservableObject {
         let weekTotal: Int
         let week: [DailyBreaks]
         let recentBreaks: [BreakRecord]
-        let applications: [ActivityUsage]
-        let websites: [ActivityUsage]
+        let applications: [ScreenTimeLog.Application]
         let isEmpty: Bool
     }
 
@@ -116,14 +115,6 @@ private final class InsightsStore: ObservableObject {
         )
     }
 
-    private static func rank(_ entries: [ActivityUsage]) -> [ActivityUsage] {
-        entries.sorted {
-            $0.seconds == $1.seconds
-                ? $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                : $0.seconds > $1.seconds
-        }
-    }
-
     private static func build(model: AppModel, selectedDate: Date?) -> (key: Key, snapshot: Snapshot, dayEnd: Date?) {
         let calendar = Calendar.current
         let key = makeKey(model: model, selectedDate: selectedDate, cachedToday: nil, dayEnd: nil, lastKey: nil)
@@ -135,9 +126,11 @@ private final class InsightsStore: ObservableObject {
                 DailyBreaks(date: $0, completed: model.completedCount(on: $0))
             }
         }
-        let applications = rank(
-            day.applications.values.map { ActivityUsage(id: $0.id, name: $0.name, seconds: $0.seconds) })
-        let websites = rank(day.websites.map { ActivityUsage(id: $0.key, name: $0.key, seconds: $0.value) })
+        let applications = day.applications.values.sorted {
+            $0.seconds == $1.seconds
+                ? $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                : $0.seconds > $1.seconds
+        }
         let snapshot = Snapshot(
             calendar: calendar,
             today: today,
@@ -150,7 +143,6 @@ private final class InsightsStore: ObservableObject {
             week: week,
             recentBreaks: model.recentBreaks(on: date),
             applications: applications,
-            websites: websites,
             isEmpty: model.records.isEmpty && model.screenTime.log.isEmpty
         )
         let dayEnd = calendar.dateInterval(of: .day, for: today)?.end
@@ -185,7 +177,11 @@ struct InsightsView: View {
             weeklyBreaks(
                 snapshot.week, total: snapshot.weekTotal, selected: date, today: today, calendar: calendar)
             recentBreaks(snapshot.recentBreaks)
-            usageBreakdown(applications: snapshot.applications, websites: snapshot.websites, total: snapshot.total)
+            if !snapshot.applications.isEmpty {
+                Section("Foreground apps") {
+                    UsageRanking(entries: snapshot.applications, total: snapshot.total)
+                }
+            }
             activityData(isEmpty: snapshot.isEmpty)
         }
         .alert("Clear all activity history?", isPresented: $showingClear) {
@@ -195,9 +191,7 @@ struct InsightsView: View {
                 store.selectDay(nil)
             }
         } message: {
-            Text(
-                "This permanently deletes your break history and saved screen time, including app and website activity."
-            )
+            Text("This permanently deletes your break history and all saved screen time.")
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in store.refreshNow() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in store.refreshNow() }
@@ -358,22 +352,6 @@ struct InsightsView: View {
         }
     }
 
-    @ViewBuilder
-    private func usageBreakdown(applications: [ActivityUsage], websites: [ActivityUsage], total: TimeInterval)
-        -> some View
-    {
-        if !applications.isEmpty {
-            Section("Foreground apps") {
-                UsageRanking(entries: applications, total: total, moreTitle: "More apps")
-            }
-        }
-        if !websites.isEmpty {
-            Section("Websites") {
-                UsageRanking(entries: websites, total: total, moreTitle: "More websites")
-            }
-        }
-    }
-
     @ViewBuilder private func recentBreaks(_ recent: [BreakRecord]) -> some View {
         if !recent.isEmpty {
             Section("Recent breaks") {
@@ -427,27 +405,20 @@ struct InsightsView: View {
     }
 }
 
-private struct ActivityUsage: Identifiable {
-    let id: String
-    let name: String
-    let seconds: TimeInterval
-}
-
 private struct UsageRanking: View {
-    let entries: [ActivityUsage]
+    let entries: [ScreenTimeLog.Application]
     let total: TimeInterval
-    let moreTitle: String
 
     var body: some View {
         ForEach(entries.prefix(4)) { row($0) }
         if entries.count > 4 {
-            DisclosureGroup("\(moreTitle) (\(entries.count - 4))") {
+            DisclosureGroup("More apps (\(entries.count - 4))") {
                 ForEach(entries.dropFirst(4)) { row($0) }
             }
         }
     }
 
-    private func row(_ entry: ActivityUsage) -> some View {
+    private func row(_ entry: ScreenTimeLog.Application) -> some View {
         let fraction = entry.seconds / max(total, 1)
         return LabeledContent {
             HStack {

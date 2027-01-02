@@ -47,7 +47,7 @@ run loop's `.common` mode:
   (evaluating idle-reset duration on unlock), or sleeping.
 - **Full evaluations** during focus run at the earliest upcoming boundary
   (warning deadline, work-hours transition via `WorkSchedule.nextTransitionDate`,
-  calendar event edge, wellness reminder, browser heartbeat, or screen-time sample).
+  calendar event edge, wellness reminder, or screen-time sample).
 - **1 Hz second-aligned countdown ticks** (with coalescing tolerance) update
   the menu bar during focus and active breaks. Between full evaluations, focus
   ticks update the countdown and check for returning input after the screen-time
@@ -62,7 +62,7 @@ Before every state transition, `AppModel` flushes elapsed focus, wellness, and
 screen-time intervals using pre-transition state and app attribution, and resets
 the pulse anchor without crediting elapsed time when leaving paused or resting
 states. It publishes engine state only when the countdown second or phase changes,
-and wakes immediately on event-driven monitor, calendar, Focus, browser, display,
+and wakes immediately on event-driven monitor, calendar, Focus, display,
 clock, and workspace notifications. Day or calendar changes still refresh
 Activity while paused. It converts system conditions into pause reasons,
 with system/display sleep, screen lock, an explicit stop, a manual pause, and
@@ -151,7 +151,7 @@ The commands use the same application model and allowance rules as the menu.
 ### Automatic pauses
 
 Automation groups controls for meetings, video, games, recording, apps, Calendar,
-Focus, and idle time. The same form includes the browser connection and website rules.
+Focus, and idle time.
 Video uses audio activity from supported apps and browsers and can be restricted
 to the foreground app. `ActivityMonitor` tracks active meetings and audio via
 event-driven passive CoreAudio and CoreMediaIO C-function-pointer property
@@ -257,11 +257,7 @@ Focused screen time is opt-in and uses the same idle timing metadata as the time
 focus and the advance warning while recent input activity is present, and pauses
 during previews, breaks, automatic or manual pauses, and when reminders are off.
 If a sample crosses 120 seconds of inactivity, only the portion ending at that
-cutoff counts, even when the callback arrives after midnight. Wink checks
-browser report freshness at the time of the callback and attributes website time
-only for the overlap between `changedAt` and the eligible recording interval
-(preserving full total and application screen time while excluding tabs opened
-at or after the cutoff). The first sample
+cutoff counts, even when the callback arrives after midnight. The first sample
 on return never fills in time spent away.
 App names and durations are collected only when explicitly enabled, with
 `FrontmostAppCache` attributing elapsed time to the outgoing app on application
@@ -276,14 +272,18 @@ explicitly clears history. This protection includes a missing or malformed
 `days` container and an unsupported day key format. Valid days in a readable
 array survive individual corrupt entries. Older unmarked buckets without time-zone metadata
 map to the nearest UTC midnight with collisions merged, and older hourly records
-combine into day totals. App and website totals carry forward. Reset to Defaults
-preserves screen time and break records. Clear History closes the pending interval
+combine into day totals. Wink ignores retired browser preferences. It keeps
+existing website totals in older snapshots until those days expire or the user
+clears history. Activity no longer displays or collects website data.
+Reset to Defaults preserves screen time and break records. Clear History closes the pending interval
 before deleting both sets of records, preserving wellness timers and preventing
 the next sample or application exit from restoring time before confirmation.
 
 ## Native presentation
 
-`WinkEntry` runs the AppKit event loop with a single app delegate. Settings
+`WinkEntry` exits immediately when invoked by an old `--browser-bridge` wrapper
+so that a previously installed extension cannot launch another menu bar app.
+Normal launches run the AppKit event loop with a single app delegate. Settings
 uses one AppKit window hosting SwiftUI views, including when opened through
 Command-comma or restored after closing.
 SwiftUI and AppKit stacks use system spacing. Grouped forms provide their
@@ -329,9 +329,7 @@ continues. `AppModel` uses `ContinuousClock` to measure elapsed time across slee
 Moving the system clock back or forward cannot extend or cut short a strict break.
 Wink adjusts the displayed deadline when the clocks diverge by at least one second
 or when wall time passes it while strict rest remains. Recording
-reports received during strict breaks can pause the next focus session. Connected
-browser extensions block new HTTP and HTTPS navigations through the same
-short-lived local rules and release them at the deadline.
+reports received during strict breaks can pause the next focus session.
 
 ### Menu bar and reminders
 
@@ -431,8 +429,7 @@ followed by Launch at login, Appearance, Break screen, Break sounds, and Reset t
 Breaks groups eye and long-break timing, work hours, planned breaks, break behavior,
 and skip and snooze limits. Strict Lockout and keeping a break open are
 available in Break Behavior. Automation contains activity pauses, recording, idle
-behavior, and integrations, including browser setup, website blocking, and domain
-tracking.
+behavior, and Apple Shortcuts.
 Wellness Reminders sits directly below Breaks. Blink and Posture each have a
 switch and preview in the same row. These controls and the sound controls
 are individually accessible to VoiceOver. Custom reminders have their own group.
@@ -470,8 +467,8 @@ About shows the app identity, version from
 the bundle, a short description, and a native link to the Wink GitHub repository.
 Activity opens with totals for the selected date, followed by a seven-day count
 of completed breaks when data is available. Selecting a day on the chart updates
-the daily totals and usage lists, as do the date picker and arrow buttons. Ranked lists show the saved apps and
-websites for the selected day. Recent breaks shows that day's latest eight records with
+the daily totals and foreground app rankings, as do the date picker and arrow
+buttons. Recent breaks shows that day's latest eight records with
 duration and status. The final group contains Clear History…, which requires
 destructive confirmation and is disabled when history is empty.
 The window opens at 740 points wide, with a default
@@ -548,53 +545,6 @@ under Apple Shortcuts in Automation. Previews never run those automations. A hel
 its end automation when the user ends it. A missing end shortcut leaves the
 result of the start shortcut visible. Activity queries flush pending time first.
 
-## Browser integration
-
-The Browser settings in Automation register Wink's native messaging connection
-for Chrome, Chromium, Brave, Edge, or Firefox. Keep Wink at its installed
-path. Connect registers the chosen browser and reveals the bundled files.
-`BrowserConnection` checks both the native-messaging manifest and whether the
-generated shell wrapper still executes `Bundle.main.executableURL`; if Wink
-has moved, `BrowserRegistrationStatus` prompts to reconnect.
-In Chromium-based browsers, open the extensions manager, enable developer mode,
-and use Load unpacked. Firefox supports a temporary load through `about:debugging`
-using the bundled `manifest.json`; the temporary extension needs to be loaded again
-after a browser restart. If Wink moves, remove and register the connection again.
-
-Website tracking is opt-in in Wink and requires the optional browser permission
-granted through the extension toolbar button. The extension sends only the hostname
-of the active tab in a focused regular browser window (falling back to
-`windows.getLastFocused()` if a cached window ID is missing or unfocused) along
-with a `changedAt` timestamp so multiple profiles resolve to the latest focused
-change. Wink matches the report
-to the current foreground browser and aggregates eligible focused time per domain.
-After a directory change, Wink scans report files in one POSIX
-`fdopendir`/`readdir` pass shared with periodic cleanup, caching decoded reports
-by file inode, modification time, and size so Wink's own state writes do not
-force redundant decodes. It decodes reports only for the requested
-browser, rechecks the three-second freshness limit on every lookup, and opens
-directory watchers with `O_CLOEXEC`.
-Closing tabs and windows are excluded from active-domain lookups. Reads of
-reports, host manifests, and wrappers use direct bounded POSIX I/O and reject
-symbolic links and nonregular files. `BrowserNativeHost` forwards refreshed
-leases whenever `expiresAt` changes so the extension never expires early while
-Wink's heartbeat is current.
-It stores no URLs, paths, page titles, or page content. Website totals follow the
-same retention and confirmed history deletion as other Activity data.
-
-Website blocking is separate from tracking. The extension applies native browser
-rules to new top-level navigations for the configured domains and their subdomains
-during an active real break. It leaves already-open pages alone. Preview, pause,
-skip, and end transitions clear blocking. The rules are session-scoped, and a
-missing or expired Wink heartbeat clears them. If the browser rejects both
-cleanup attempts after disconnect or expiry, a timer and a browser alarm retry
-with a delay that doubles from one second up to 30 seconds. A new heartbeat
-takes precedence over pending cleanup. Browser connections run over
-local native message pipes without a network service, with bounded framing
-(`BrowserNativeMessage` limits inbound reads to 4 KB and outbound frames to
-1 MB); `BrowserBridge` skips periodic bridge file writes when no browser is
-registered.
-
 ## Verification
 
 The XCTest suite exercises the pure core with synthetic dates. When Command Line
@@ -609,7 +559,7 @@ rather than a full XCTest replacement.
 The bundled executable's `--smoke-test` runs `AppModel.smokeTestFailures()`
 with transient settings and history before starting `NSApplication`, exercising
 timer, schedule, midnight-rollover, lockout, natural-break, pause, wellness, and
-reset checks alongside break image import, `BrowserBridge.smokeCheck()`,
+reset checks alongside break image import,
 `BreakSoundPlayer.smokeCheck()`, `ActivityMonitor.smokeCheck()`,
 `BreakWidgetPublisher.smokeCheck()`, `CalendarPauseMonitor.smokeCheck()`,
 bundled `WinkScriptCommand.smokeCheck()`, `ScreenTimeTracker` persistence
@@ -634,8 +584,7 @@ so reminders expire as they do in normal use.
 GitHub Actions (`checks.yml`) verifies `swift-format lint --strict`, the
 staged-content checks in `scripts/test-hooks.sh`, and Swift 6 concurrency
 (both SwiftPM targets including tests and `WinkWidget`) on `macos-26`,
-alongside `scripts/test-release.rb`, Node browser extension checks
-(`node --check` and `bridge.test.mjs`), `swift test`, `scripts/test-core.sh`,
+alongside `scripts/test-release.rb`, `swift test`, `scripts/test-core.sh`,
 `scripts/build-app.sh`, and background `--smoke-test` across `macos-15` and
 `macos-26`.
 
@@ -653,7 +602,7 @@ builds generate the same icon from source; generated icon files stay out of Git.
 Release archive verification requires a nonempty bundled icon.
 
 `release.yml` checks out the explicit tag ref, verifies its version, and runs
-`swift test` and the browser extension checks on `macos-26`. It uses
+`swift test` on `macos-26`. It uses
 `./scripts/build-app.sh` for a native arm64 build, verifies `AppIcon.icns`,
 `Metadata.appintents/extract.actionsdata`, `WinkWidget.appex` (version,
 build, architecture, and codesign), linked `LC_BUILD_VERSION` SDK, strict

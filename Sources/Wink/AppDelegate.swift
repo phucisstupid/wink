@@ -117,7 +117,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        model?.refreshBrowserBridge()
         let hasCalendarAccess = CalendarPauseMonitor.hasAccess
         let calendarAccessChanged = hasCalendarAccess != lastKnownCalendarAccess
         lastKnownCalendarAccess = hasCalendarAccess
@@ -285,7 +284,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             return
         }
         if let page { model.selectedPage = page }
-        model.invalidateBrowserRegistrationCache()
         model.ensureBreakImageLoaded()
         if dashboard == nil {
             let width = Self.dashboardDefaultWidth
@@ -1659,9 +1657,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         check(AppModel.resetSettingsSmokeCheck(), "reset restores all preferences and preserves break history")
         check(GlobalShortcuts.smokeCheck(), "global hot keys report conflicts and ignore repeated presses")
-        check(
-            BrowserBridge.smokeCheck(),
-            "browser bridge registers locally, expires break rules and clears domain reports")
         let lacksScriptingDefinition = Bundle.main.object(forInfoDictionaryKey: "OSAScriptingDefinition") == nil
         check(
             lacksScriptingDefinition || WinkScriptCommand.smokeCheck(),
